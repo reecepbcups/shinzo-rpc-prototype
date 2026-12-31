@@ -1,6 +1,11 @@
 """Ask the prototype and a normal node on the same network the same things and compare every field."""
-import collections, json, sys, time, urllib.request
-MINE, NODE = sys.argv[1], sys.argv[2]
+import argparse, collections, json, sys, time, urllib.request
+args = argparse.ArgumentParser(description=__doc__)
+args.add_argument("mine", help="URL of the prototype")
+args.add_argument("node", help="URL of a normal node")
+args.add_argument("--poll", action="store_true", help="keep checking every log in each new block until Ctrl+C")
+args = args.parse_args()
+MINE, NODE = args.mine, args.node
 def rpc(url, method, params):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
     req = urllib.request.Request(url, body, {"Content-Type": "application/json", "User-Agent": "curl/8"})
@@ -13,6 +18,49 @@ if chains[0] != chains[1]:
 head = int(rpc(MINE, "eth_blockNumber", [])[0]["result"], 16)
 print("head: shinzo", head, "node", int(rpc(NODE, "eth_blockNumber", [])[0]["result"], 16))
 TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+def compare(name, f, tries=1):
+    """Print whether both give the same logs. Retries, since either side can be a moment behind on a new block."""
+    for attempt in range(tries):
+        if attempt:
+            time.sleep(2)
+        try:
+            mine, source, took = rpc(MINE, "eth_getLogs", [f])
+            node, _, node_took = rpc(NODE, "eth_getLogs", [f])
+        except (OSError, ValueError) as err:
+            if attempt == tries - 1:
+                print("FAILED", name, "|", err, flush=True)
+                return False
+            continue
+        a, b = mine.get("result"), node.get("result")
+        same = a is not None and a == b
+        if same:
+            break
+    print("SAME" if same else "DIFFERENT", name, "| logs", len(a or []), len(b or []), "| source", source, "| %.1fs vs %.1fs" % (took, node_took), flush=True)
+    if not same:
+        print("  ", mine.get("error"), node.get("error"))
+        for x, y in zip(a or [], b or []):
+            if x != y:
+                print("  ", {k: (x.get(k), y.get(k)) for k in x.keys() | y.keys() if x.get(k) != y.get(k)})
+                break
+    return same
+def poll(number):
+    good = bad = 0
+    try:
+        while True:
+            try:
+                head = int(rpc(MINE, "eth_blockNumber", [])[0]["result"], 16)
+            except (OSError, ValueError, KeyError) as err:
+                print("can't get the newest block, trying again |", err, flush=True)
+                head = 0
+            while number <= head:
+                same = compare("block %d" % number, {"fromBlock": hex(number), "toBlock": hex(number)}, tries=5)
+                good, bad, number = good + same, bad + (not same), number + 1
+            time.sleep(2)
+    except KeyboardInterrupt:
+        print("\n%d blocks the same, %d not" % (good, bad))
+    sys.exit(bad > 0)
+if args.poll:
+    poll(head)
 end = head - 5
 old = head - 900
 # Token addresses differ per network, so use the busiest contracts in a recent block.
@@ -25,18 +73,5 @@ cases = {
     "10 blocks, busiest contract's transfers": {"fromBlock": hex(end - 9), "toBlock": hex(end), "address": busiest[0], "topics": [TRANSFER]},
     "5 older blocks, busiest contracts": {"fromBlock": hex(old), "toBlock": hex(old + 4), "address": busiest},
 }
-bad = 0
-for name, f in cases.items():
-    mine, source, took = rpc(MINE, "eth_getLogs", [f])
-    node, _, node_took = rpc(NODE, "eth_getLogs", [f])
-    a, b = mine.get("result"), node.get("result")
-    same = a is not None and a == b
-    bad += not same
-    print("SAME" if same else "DIFFERENT", name, "| logs", len(a or []), len(b or []), "| source", source, "| %.1fs vs %.1fs" % (took, node_took))
-    if not same:
-        print("  ", mine.get("error"), node.get("error"))
-        for x, y in zip(a or [], b or []):
-            if x != y:
-                print("  ", {k: (x.get(k), y.get(k)) for k in x.keys() | y.keys() if x.get(k) != y.get(k)})
-                break
+bad = sum(not compare(name, f) for name, f in cases.items())
 sys.exit(bad > 0)
