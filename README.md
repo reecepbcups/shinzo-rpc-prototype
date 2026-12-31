@@ -28,6 +28,19 @@ go run . -fallback https://ethereum-rpc.publicnode.com
 
 Anything else is an error, or goes to the fallback. The `X-Shinzo-Source` header tells you who answered, like `shinzo` or `fallback`.
 
+## Use it with cast
+
+```bash
+cast block-number --rpc-url http://127.0.0.1:8599
+cast logs --rpc-url http://127.0.0.1:8599 --from-block latest --to-block latest 'Transfer(address indexed,address indexed,uint256)'
+```
+
+Always give `cast logs` a block range. Without one it asks for all of history, and you'll get an error. Use block numbers or `latest`, since a block hash makes cast look the block up first and that needs the fallback.
+
+Stuff like `cast block`, `cast call` and `cast balance` needs the fallback too.
+
+`go test ./...` runs the real cast against a fake host. It skips those tests if you don't have cast installed.
+
 ## Good to know
 
 - It asks one host and trusts it. There's no 3 host comparison and it doesn't check signatures.
