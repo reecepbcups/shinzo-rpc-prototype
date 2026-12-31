@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -158,7 +160,7 @@ func TestFallbackOrder(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			asked := make(chan int, len(tt.nodes))
-			s := &server{http: http.DefaultClient}
+			s := &server{http: http.DefaultClient, oneAtATime: true}
 			for i, n := range tt.nodes {
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					asked <- i
@@ -184,6 +186,74 @@ func TestFallbackOrder(t *testing.T) {
 			}
 			if got != tt.asked {
 				t.Errorf("asked nodes %q, want %q", got, tt.asked)
+			}
+		})
+	}
+}
+
+func TestFallbackAgreement(t *testing.T) {
+	t.Parallel()
+	const (
+		down     = ""
+		block    = `"result":{"number":"0x64","size":12345678901234567890}`
+		reorder  = `"result":{ "size":12345678901234567890, "number":"0x64" }`
+		offByOne = `"result":{"number":"0x64","size":12345678901234567891}`
+		reverted = `"error":{"code":3,"message":"execution reverted"}`
+		reworded = `"error":{"code":-32000,"message":"reverted","data":"0x"}`
+	)
+	tests := []struct {
+		name   string
+		method string
+		nodes  []string
+		want   string
+		failed bool
+		calls  int32
+	}{
+		{name: "all agree", nodes: []string{block, reorder, block}, want: "0x64", calls: 3},
+		{name: "last one differs", nodes: []string{block, block, offByOne}, want: "nodes 1 and 3 disagree", failed: true, calls: 3},
+		{name: "one down, rest agree", nodes: []string{down, block, block}, want: "0x64", calls: 3},
+		{name: "one down, rest differ", nodes: []string{down, block, offByOne}, want: "nodes 2 and 3 disagree", failed: true, calls: 3},
+		{name: "too few to compare", nodes: []string{down, block}, want: "only 1 of 2", failed: true, calls: 2},
+		{name: "all down", nodes: []string{down, down}, want: "fallback failed", failed: true, calls: 2},
+		{name: "single node", nodes: []string{block}, want: "0x64", calls: 1},
+		{name: "same revert, other words", nodes: []string{reverted, reworded}, want: "execution reverted", calls: 2},
+		{name: "revert against a result", nodes: []string{reverted, block}, want: "disagree", failed: true, calls: 2},
+		{name: "null against a result", nodes: []string{`"result":null`, block}, want: "disagree", failed: true, calls: 2},
+		{name: "sending asks one node", method: "eth_sendRawTransaction", nodes: []string{block, offByOne}, want: "0x64", calls: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			s := &server{http: http.DefaultClient}
+			for _, body := range tt.nodes {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					calls.Add(1)
+					if body == down {
+						w.WriteHeader(http.StatusTooManyRequests)
+						return
+					}
+					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":7,%s}`, body)
+				}))
+				t.Cleanup(srv.Close)
+				s.fallbacks = append(s.fallbacks, srv.URL)
+			}
+			method := cmp.Or(tt.method, "eth_getBlockByNumber")
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"`+method+`","params":[]}`)))
+
+			source := sourceFallback
+			if tt.failed {
+				source = sourceNone
+			}
+			if got := rec.Header().Get(sourceHeader); got != source {
+				t.Errorf("source = %q, want %q", got, source)
+			}
+			if !strings.Contains(rec.Body.String(), tt.want) {
+				t.Errorf("body = %s, want it to have %q", rec.Body, tt.want)
+			}
+			if got := calls.Load(); got != tt.calls {
+				t.Errorf("asked %d nodes, want %d", got, tt.calls)
 			}
 		})
 	}

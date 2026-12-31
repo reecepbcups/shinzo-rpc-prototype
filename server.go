@@ -9,6 +9,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -34,10 +36,11 @@ const (
 var errMethod = errors.New("method not supported")
 
 type server struct {
-	host      *hostClient
-	fallbacks []string
-	http      *http.Client
-	maxBlocks uint64
+	host       *hostClient
+	fallbacks  []string
+	oneAtATime bool
+	http       *http.Client
+	maxBlocks  uint64
 }
 
 type rpcRequest struct {
@@ -121,7 +124,7 @@ func (s *server) answer(ctx context.Context, req rpcRequest) (rpcResponse, strin
 	if len(s.fallbacks) > 0 {
 		resp, ferr := s.askFallback(ctx, req)
 		if ferr != nil {
-			return failure(req.ID, codeInternal, "fallback failed"), sourceNone
+			return failure(req.ID, codeInternal, ferr.Error()), sourceNone
 		}
 		return resp, sourceFallback
 	}
@@ -152,7 +155,8 @@ func (s *server) fromShinzo(ctx context.Context, req rpcRequest) (any, error) {
 	}
 }
 
-// askFallback returns the first answer it gets. An RPC error counts as one, since a reverted call would revert anywhere.
+// askFallback gets an answer from the fallback nodes. Callers see its errors, so they never include a URL,
+// which can hold an API key.
 func (s *server) askFallback(ctx context.Context, req rpcRequest) (rpcResponse, error) {
 	if req.Params == nil {
 		req.Params = []json.RawMessage{}
@@ -161,17 +165,77 @@ func (s *server) askFallback(ctx context.Context, req rpcRequest) (rpcResponse, 
 	if err != nil {
 		return rpcResponse{}, fmt.Errorf("encode fallback call: %w", err)
 	}
-	var lastErr error
+	// A second node may answer "already known" to a transaction the first one shared, which isn't a disagreement.
+	if s.oneAtATime || strings.HasPrefix(req.Method, "eth_send") {
+		return s.firstAnswer(ctx, body)
+	}
+	return s.agreedAnswer(ctx, body)
+}
+
+// firstAnswer tries the nodes in order. An RPC error counts as an answer, since a reverted call would revert anywhere.
+func (s *server) firstAnswer(ctx context.Context, body []byte) (rpcResponse, error) {
 	for i, url := range s.fallbacks {
 		resp, err := s.askNode(ctx, postInput{url: url, body: body})
 		if err == nil {
 			return resp, nil
 		}
-		// The position, not the URL or the error, because those can hold an API key.
-		slog.Warn("fallback failed", "method", req.Method, "fallback", i+1)
-		lastErr = err
+		slog.Warn("fallback failed", "fallback", i+1)
 	}
-	return rpcResponse{}, lastErr
+	return rpcResponse{}, errors.New("fallback failed")
+}
+
+// agreedAnswer asks every node at once. Nodes that are down are skipped, but with several configured
+// at least 2 must answer, and all answers must match.
+func (s *server) agreedAnswer(ctx context.Context, body []byte) (rpcResponse, error) {
+	responses := make([]rpcResponse, len(s.fallbacks))
+	errs := make([]error, len(s.fallbacks))
+	var wg sync.WaitGroup
+	for i, url := range s.fallbacks {
+		wg.Go(func() { responses[i], errs[i] = s.askNode(ctx, postInput{url: url, body: body}) })
+	}
+	wg.Wait()
+
+	first, answered := 0, 0
+	for i, resp := range responses {
+		if errs[i] != nil {
+			slog.Warn("fallback failed", "fallback", i+1)
+			continue
+		}
+		answered++
+		if answered == 1 {
+			first = i
+		} else if !sameAnswer(responses[first], resp) {
+			return rpcResponse{}, fmt.Errorf("fallback nodes %d and %d disagree", first+1, i+1)
+		}
+	}
+	if answered == 0 {
+		return rpcResponse{}, errors.New("fallback failed")
+	}
+	if need := min(2, len(s.fallbacks)); answered < need {
+		return rpcResponse{}, fmt.Errorf("only %d of %d fallback nodes answered, need %d to compare", answered, len(s.fallbacks), need)
+	}
+	return responses[first], nil
+}
+
+// sameAnswer ignores key order and spacing. Two errors match, because nodes word the same failure differently.
+func sameAnswer(a, b rpcResponse) bool {
+	if a.Error != nil || b.Error != nil {
+		return a.Error != nil && b.Error != nil
+	}
+	x, errX := normalized(a.Result)
+	y, errY := normalized(b.Result)
+	return errX == nil && errY == nil && bytes.Equal(x, y)
+}
+
+func normalized(raw json.RawMessage) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	// Keeps big numbers exact.
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, fmt.Errorf("decode result: %w", err)
+	}
+	return json.Marshal(v)
 }
 
 func (s *server) askNode(ctx context.Context, in postInput) (rpcResponse, error) {
