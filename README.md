@@ -14,6 +14,37 @@ go run .
 curl -X POST http://127.0.0.1:8599 -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}'
 ```
 
+## Pick a network
+
+It's Ethereum mainnet unless you say otherwise:
+
+```bash
+go run . -network base-mainnet -host https://your-base-host/api/v0/graphql
+```
+
+| `-network` | Chain ID |
+|-|-|
+| `ethereum-mainnet` | 1 |
+| `ethereum-sepolia` | 11155111 |
+| `ethereum-hoodi` | 560048 |
+| `base-mainnet` | 8453 |
+| `base-sepolia` | 84532 |
+| `arbitrum-mainnet` | 42161 |
+| `optimism-mainnet` | 10 |
+| `polygon-mainnet` | 137 |
+
+Any other EVM chain works too, give it the host's collection prefix and the chain ID:
+
+```bash
+go run . -network Celo__Mainnet -chain-id 42220 -host https://your-celo-host/api/v0/graphql
+```
+
+You need a host that has that network. The default one only has Ethereum mainnet, and I couldn't find a public host for anything else yet, so the others are only tested against a fake host. If the host doesn't have it you'll see a warning at startup.
+
+If your host named its collections differently, like `Arbitrum__One`, use that prefix with `-chain-id`.
+
+## Add fallback nodes
+
 Want everything else to work too? Give it some normal nodes to fall back on:
 
 ```bash
@@ -22,6 +53,8 @@ go run . \
   -fallback https://eth.drpc.org \
   -fallback https://cloudflare-eth.com
 ```
+
+They have to be on the same network. If one says it's on another chain, it won't start.
 
 It asks all of them at the same time and compares the answers. If any 2 disagree you get an error, not a guess. Nodes that are down get skipped, but at least 2 have to answer. With just one `-fallback` there's nothing to compare, so you get whatever it says.
 
@@ -35,7 +68,7 @@ The fallback gets the whole call, not just the part Shinzo is missing. So if 1 b
 
 - `eth_blockNumber`
 - `eth_getLogs`, up to 50 blocks at a time (change it with `-max-blocks`)
-- `eth_chainId`, always `0x1`, since most tools won't connect without it
+- `eth_chainId`, from the `-network` you picked, since most tools won't connect without it
 
 Anything else is an error, or goes to the fallback. The `X-Shinzo-Source` header tells you who answered, like `shinzo` or `fallback`.
 
@@ -66,3 +99,5 @@ Start it, then:
 ```bash
 python3 compare.py http://127.0.0.1:8599 https://ethereum-rpc.publicnode.com
 ```
+
+On another network, use a node for that one.
