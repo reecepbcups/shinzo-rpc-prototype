@@ -1,0 +1,44 @@
+# shinzo-rpc-prototype
+
+Lets normal Ethereum tools read logs from a Shinzo host. You send it JSON RPC, it asks the host in GraphQL, and you get back what Geth would've sent.
+
+It's a prototype, don't run it in production.
+
+## Run it
+
+```bash
+go run .
+```
+
+```bash
+curl -X POST http://127.0.0.1:8599 -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}'
+```
+
+Want everything else to work too? Give it a normal node to fall back on:
+
+```bash
+go run . -fallback https://ethereum-rpc.publicnode.com
+```
+
+## What it answers
+
+- `eth_blockNumber`
+- `eth_getLogs`, up to 50 blocks at a time (change it with `-max-blocks`)
+- `eth_chainId`, always `0x1`, since most tools won't connect without it
+
+Anything else is an error, or goes to the fallback. The `X-Shinzo-Source` header tells you who answered, like `shinzo` or `fallback`.
+
+## Good to know
+
+- It asks one host and trusts it. There's no 3 host comparison and it doesn't check signatures.
+- Hosts only keep recent blocks, the one I tested had about 1,000. Older ranges are an error, not an empty list.
+- Every block's signature says how many documents it covers. If the host doesn't hold them all yet, you get an error, never a short list. That happens now and then on the newest block, so just retry.
+- It fetches whole blocks and filters here, because filtering by address on the host was way slower.
+
+## Check it against a real node
+
+Start it, then:
+
+```bash
+python3 compare.py http://127.0.0.1:8599 https://ethereum-rpc.publicnode.com
+```
