@@ -25,18 +25,18 @@ func main() {
 func run() error {
 	listen := flag.String("listen", "127.0.0.1:8599", "address to listen on")
 	host := flag.String("host", "https://host01.infra.shinzo.network:8443/api/v0/graphql", "GraphQL URL of a Shinzo host")
-	fallback := flag.String("fallback", "", "optional Ethereum RPC URL for calls Shinzo can't answer")
+	var fallbacks []string
+	flag.Func("fallback", "optional Ethereum RPC `URL` for calls Shinzo can't answer, repeat it to add more, tried in order", func(s string) error {
+		fallbacks = append(fallbacks, s)
+		return checkURL(s)
+	})
 	maxBlocks := flag.Uint64("max-blocks", 50, "most blocks one eth_getLogs call may cover")
 	flag.Parse()
 
 	if err := checkURL(*host); err != nil {
 		return fmt.Errorf("-host: %w", err)
 	}
-	if *fallback != "" {
-		if err := checkURL(*fallback); err != nil {
-			return fmt.Errorf("-fallback: %w", err)
-		}
-	}
+
 	if *maxBlocks == 0 {
 		return errors.New("-max-blocks must be above 0")
 	}
@@ -46,7 +46,7 @@ func run() error {
 		Addr: *listen,
 		Handler: &server{
 			host:      &hostClient{url: *host, http: client},
-			fallback:  *fallback,
+			fallbacks: fallbacks,
 			http:      client,
 			maxBlocks: *maxBlocks,
 		},
@@ -59,7 +59,7 @@ func run() error {
 	defer stop()
 	failed := make(chan error, 1)
 	go func() { failed <- srv.ListenAndServe() }()
-	slog.Info("listening", "addr", *listen, "host", *host, "fallback", *fallback != "")
+	slog.Info("listening", "addr", *listen, "host", *host, "fallbacks", len(fallbacks))
 
 	select {
 	case err := <-failed:

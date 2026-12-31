@@ -91,7 +91,7 @@ func TestRPC(t *testing.T) {
 					fmt.Fprint(w, `{"jsonrpc":"2.0","id":7,"result":[]}`)
 				}))
 				t.Cleanup(node.Close)
-				s.fallback = node.URL
+				s.fallbacks = []string{node.URL}
 			}
 			rec := httptest.NewRecorder()
 			s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":`+tt.call+`}`)))
@@ -126,6 +126,64 @@ func TestRPC(t *testing.T) {
 			}
 			if strings.Join(got, " ") != tt.indexes {
 				t.Errorf("log indexes = %v, want %q", got, tt.indexes)
+			}
+		})
+	}
+}
+
+func TestFallbackOrder(t *testing.T) {
+	t.Parallel()
+	const (
+		good     = `{"jsonrpc":"2.0","id":7,"result":"0x2a"}`
+		reverted = `{"jsonrpc":"2.0","id":7,"error":{"code":3,"message":"execution reverted"}}`
+	)
+	type node struct {
+		status int
+		body   string
+	}
+	tests := []struct {
+		name   string
+		nodes  []node
+		source string
+		want   string
+		asked  string
+	}{
+		{name: "first answers", nodes: []node{{200, good}, {200, good}}, source: sourceFallback, want: "0x2a", asked: "0"},
+		{name: "http error tries the next", nodes: []node{{403, good}, {200, good}}, source: sourceFallback, want: "0x2a", asked: "01"},
+		{name: "junk tries the next", nodes: []node{{200, "<html>"}, {200, good}}, source: sourceFallback, want: "0x2a", asked: "01"},
+		{name: "rpc error is an answer", nodes: []node{{200, reverted}, {200, good}}, source: sourceFallback, want: "execution reverted", asked: "0"},
+		{name: "all fail", nodes: []node{{500, ""}, {429, ""}}, source: sourceNone, want: "fallback failed", asked: "01"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			asked := make(chan int, len(tt.nodes))
+			s := &server{http: http.DefaultClient}
+			for i, n := range tt.nodes {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					asked <- i
+					w.WriteHeader(n.status)
+					fmt.Fprint(w, n.body)
+				}))
+				t.Cleanup(srv.Close)
+				s.fallbacks = append(s.fallbacks, srv.URL)
+			}
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"eth_call","params":[]}`)))
+
+			if got := rec.Header().Get(sourceHeader); got != tt.source {
+				t.Errorf("source = %q, want %q", got, tt.source)
+			}
+			if !strings.Contains(rec.Body.String(), tt.want) {
+				t.Errorf("body = %s, want it to have %q", rec.Body, tt.want)
+			}
+			close(asked)
+			got := ""
+			for i := range asked {
+				got += fmt.Sprint(i)
+			}
+			if got != tt.asked {
+				t.Errorf("asked nodes %q, want %q", got, tt.asked)
 			}
 		})
 	}

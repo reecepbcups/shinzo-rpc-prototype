@@ -55,7 +55,7 @@ func TestCast(t *testing.T) {
 			t.Parallel()
 			s := &server{host: &hostClient{url: fakeHost(t, 2+len(full)+tt.missing, full), http: http.DefaultClient}, http: http.DefaultClient, maxBlocks: 50}
 			if tt.fallback {
-				s.fallback = fakeNode(t)
+				s.fallbacks = []string{fakeNode(t)}
 			}
 			srv := httptest.NewServer(s)
 			t.Cleanup(srv.Close)

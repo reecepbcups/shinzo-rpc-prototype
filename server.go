@@ -35,7 +35,7 @@ var errMethod = errors.New("method not supported")
 
 type server struct {
 	host      *hostClient
-	fallback  string
+	fallbacks []string
 	http      *http.Client
 	maxBlocks uint64
 }
@@ -118,7 +118,7 @@ func (s *server) answer(ctx context.Context, req rpcRequest) (rpcResponse, strin
 	if errors.Is(err, errBadParams) {
 		return failure(req.ID, codeParams, err.Error()), sourceNone
 	}
-	if s.fallback != "" {
+	if len(s.fallbacks) > 0 {
 		resp, ferr := s.askFallback(ctx, req)
 		if ferr != nil {
 			return failure(req.ID, codeInternal, "fallback failed"), sourceNone
@@ -152,6 +152,7 @@ func (s *server) fromShinzo(ctx context.Context, req rpcRequest) (any, error) {
 	}
 }
 
+// askFallback returns the first answer it gets. An RPC error counts as one, since a reverted call would revert anywhere.
 func (s *server) askFallback(ctx context.Context, req rpcRequest) (rpcResponse, error) {
 	if req.Params == nil {
 		req.Params = []json.RawMessage{}
@@ -160,9 +161,22 @@ func (s *server) askFallback(ctx context.Context, req rpcRequest) (rpcResponse, 
 	if err != nil {
 		return rpcResponse{}, fmt.Errorf("encode fallback call: %w", err)
 	}
-	raw, err := postJSON(ctx, s.http, postInput{url: s.fallback, body: body})
+	var lastErr error
+	for i, url := range s.fallbacks {
+		resp, err := s.askNode(ctx, postInput{url: url, body: body})
+		if err == nil {
+			return resp, nil
+		}
+		// The position, not the URL or the error, because those can hold an API key.
+		slog.Warn("fallback failed", "method", req.Method, "fallback", i+1)
+		lastErr = err
+	}
+	return rpcResponse{}, lastErr
+}
+
+func (s *server) askNode(ctx context.Context, in postInput) (rpcResponse, error) {
+	raw, err := postJSON(ctx, s.http, in)
 	if err != nil {
-		slog.Warn("fallback failed", "method", req.Method)
 		return rpcResponse{}, fmt.Errorf("fallback: %w", err)
 	}
 	var resp rpcResponse
