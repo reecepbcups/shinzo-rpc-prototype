@@ -7,24 +7,32 @@ It's a prototype, don't run it in production.
 ## Run it
 
 ```bash
-# Ethereum mainnet, works out of the box
+# Ethereum mainnet, just block numbers, logs and the chain ID
 go run .
 
-# Base without a Shinzo host, the fallback answers everything
-go run . -network base-mainnet -fallback https://mainnet.base.org
-
-# Base with your own Shinzo host, the public ones only have Ethereum mainnet
-# go run . -network base-mainnet -host https://your-base-host/api/v0/graphql
+# Same, plus everything else like `cast block` and `cast call`
+go run . -fallback https://ethereum-rpc.publicnode.com
 
 # Ethereum testnet, same idea
-go run . -network ethereum-sepolia -fallback https://sepolia.drpc.org
+go run . -network ethereum-testnet -fallback https://sepolia.drpc.org
 
+# Base without a Shinzo host, the fallback answers everything
+# go run . -network base-mainnet -fallback https://mainnet.base.org
+#
+# Base with your own Shinzo host, the public ones only have Ethereum mainnet
+# go run . -network base-mainnet -host https://your-base-host/api/v0/graphql
+#
 # Any other EVM chain, use the host's collection prefix and the chain ID
 # go run . -network Celo__Mainnet -chain-id 42220 -host https://your-celo-host/api/v0/graphql
 ```
 
 ```bash
 curl -X POST http://127.0.0.1:8599 -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}'
+cast block-number -r http://127.0.0.1:8599
+
+
+# fallback
+cast block -r http://127.0.0.1:8599
 ```
 
 ## Pick a network
