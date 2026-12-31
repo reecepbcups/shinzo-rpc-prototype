@@ -20,6 +20,10 @@ Want everything else to work too? Give it a normal node to fall back on:
 go run . -fallback https://ethereum-rpc.publicnode.com
 ```
 
+You can repeat `-fallback` to add more nodes. They're tried in order, and the next one only gets asked if the one before it is down, returns an HTTP error or sends back junk. A normal RPC error, like a reverted call, goes straight back to you.
+
+The fallback gets the whole call, not just the part Shinzo is missing. So if 1 block out of 10 isn't there, the node answers for all 10.
+
 ## What it answers
 
 - `eth_blockNumber`
