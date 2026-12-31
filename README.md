@@ -20,7 +20,7 @@ go run . -network base-mainnet -fallback https://mainnet.base.org
 go run . -network ethereum-sepolia -fallback https://sepolia.drpc.org
 
 # Any other EVM chain, use the host's collection prefix and the chain ID
-go run . -network Celo__Mainnet -chain-id 42220 -host https://your-celo-host/api/v0/graphql
+# go run . -network Celo__Mainnet -chain-id 42220 -host https://your-celo-host/api/v0/graphql
 ```
 
 ```bash
