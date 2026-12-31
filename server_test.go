@@ -17,11 +17,14 @@ const (
 	approval = "0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925"
 )
 
-var blockHash = "0x" + strings.Repeat("ab", 32)
+var (
+	blockHash = "0x" + strings.Repeat("ab", 32)
+	txHash    = "0x" + strings.Repeat("cc", 32)
+)
 
 func row(index int, address, topic string) string {
-	return fmt.Sprintf(`{"address":%q,"topics":[%q],"data":"01","transactionHash":"0xcc","blockHash":%q,"blockNumber":100,"transactionIndex":2,"logIndex":%d,"removed":"false"}`,
-		address, topic, blockHash, index)
+	return fmt.Sprintf(`{"address":%q,"topics":[%q],"data":"01","transactionHash":%q,"blockHash":%q,"blockNumber":100,"transactionIndex":2,"logIndex":%d,"removed":"false"}`,
+		address, topic, txHash, blockHash, index)
 }
 
 func fakeHost(t *testing.T, signed int, logs []string) string {
