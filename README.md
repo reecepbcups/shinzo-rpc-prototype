@@ -7,7 +7,20 @@ It's a prototype, don't run it in production.
 ## Run it
 
 ```bash
+# Ethereum mainnet, works out of the box
 go run .
+
+# Base without a Shinzo host, the fallback answers everything
+go run . -network base-mainnet -fallback https://mainnet.base.org
+
+# Base with your own Shinzo host, the public ones only have Ethereum mainnet
+# go run . -network base-mainnet -host https://your-base-host/api/v0/graphql
+
+# Ethereum testnet, same idea
+go run . -network ethereum-sepolia -fallback https://sepolia.drpc.org
+
+# Any other EVM chain, use the host's collection prefix and the chain ID
+go run . -network Celo__Mainnet -chain-id 42220 -host https://your-celo-host/api/v0/graphql
 ```
 
 ```bash
@@ -16,11 +29,7 @@ curl -X POST http://127.0.0.1:8599 -d '{"jsonrpc":"2.0","id":1,"method":"eth_blo
 
 ## Pick a network
 
-It's Ethereum mainnet unless you say otherwise:
-
-```bash
-go run . -network base-mainnet -host https://your-base-host/api/v0/graphql
-```
+It's Ethereum mainnet unless you pass `-network`:
 
 | `-network` | Chain ID |
 |-|-|
@@ -33,13 +42,9 @@ go run . -network base-mainnet -host https://your-base-host/api/v0/graphql
 | `optimism-mainnet` | 10 |
 | `polygon-mainnet` | 137 |
 
-Any other EVM chain works too, give it the host's collection prefix and the chain ID:
+Any other EVM chain works too, like the Celo example above.
 
-```bash
-go run . -network Celo__Mainnet -chain-id 42220 -host https://your-celo-host/api/v0/graphql
-```
-
-You need a host that has that network. The default one only has Ethereum mainnet, and I couldn't find a public host for anything else yet, so the others are only tested against a fake host. If the host doesn't have it you'll see a warning at startup.
+To get data from Shinzo you need a host that has that network. The default one only has Ethereum mainnet, and I couldn't find a public host for anything else yet, so the others are only tested against a fake host. If the host doesn't have it you'll see a warning at startup.
 
 If your host named its collections differently, like `Arbitrum__One`, use that prefix with `-chain-id`.
 
