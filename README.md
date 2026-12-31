@@ -8,9 +8,7 @@ It's a prototype, don't run it in production.
 
 ```bash
 # Ethereum mainnet, just block numbers, logs and the chain ID
-go run .
-
-# Same, plus everything else like `cast block` and `cast call`
+# -fallback adds everything else like `cast block` and `cast call`
 go run . -fallback https://ethereum-rpc.publicnode.com
 
 # Ethereum testnet, same idea
@@ -30,9 +28,12 @@ go run . -network ethereum-testnet -fallback https://sepolia.drpc.org
 curl -X POST http://127.0.0.1:8599 -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}'
 cast block-number -r http://127.0.0.1:8599
 
-
 # fallback
 cast block -r http://127.0.0.1:8599
+
+# 2026/12/31 15:36:48 INFO call method=eth_blockNumber source=shinzo ok=true took=439.095375ms
+# 2026/12/31 15:36:48 INFO call method=eth_blockNumber source=shinzo ok=true took=79.249791ms
+# 2026/12/31 15:36:50 INFO call method=eth_getBlockByNumber source=fallback ok=true took=73.680042ms
 ```
 
 ## Pick a network
