@@ -4,9 +4,9 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,38 +24,19 @@ var (
 	txHash    = "0x" + strings.Repeat("cc", 32)
 )
 
-func row(index int, address, topic string) string {
-	return fmt.Sprintf(`{"address":%q,"topics":[%q],"data":"01","transactionHash":%q,"blockHash":%q,"blockNumber":100,"transactionIndex":2,"logIndex":%d,"removed":"false"}`,
-		address, topic, txHash, blockHash, index)
-}
-
-func fakeHost(t *testing.T, signed int, logs []string) string {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		switch q := string(body); {
-		case strings.Contains(q, "logs:"):
-			fmt.Fprintf(w, `{"data":{"logs":[%s],"transactions":[{"_docID":"a"}],"accessLists":[],"signatures":[{"blockHash":%q,"cidCount":%d}]}}`,
-				strings.Join(logs, ","), blockHash, signed)
-		case strings.Contains(q, "BlockSignature"):
-			fmt.Fprint(w, `{"data":{"rows":[{"blockNumber":100}]}}`)
-		default:
-			fmt.Fprintf(w, `{"data":{"rows":[{"number":100,"hash":%q,"timestamp":"1700000000"}]}}`, blockHash)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return srv.URL
+func row(index uint64, address, topic string) logDoc {
+	return logDoc{Address: address, Topics: []string{topic}, Data: "01", TransactionIndex: 2, LogIndex: index}
 }
 
 func TestRPC(t *testing.T) {
 	t.Parallel()
-	full := []string{row(1, other, transfer), row(0, usdc, transfer), row(2, usdc, approval)}
+	full := []logDoc{row(1, other, transfer), row(0, usdc, transfer), row(2, usdc, approval)}
 	tests := []struct {
 		name     string
 		call     string
 		unsigned bool
-		missing  int
-		logs     []string
+		lost     []int
+		logs     []logDoc
 		fallback bool
 		source   string
 		indexes  string
@@ -68,11 +49,11 @@ func TestRPC(t *testing.T) {
 		{name: "null topic needs a topic there", call: `"eth_getLogs","params":[{"topics":[null,null]}]`, logs: full, source: sourceShinzo},
 		{name: "by block hash", call: `"eth_getLogs","params":[{"blockHash":"` + blockHash + `"}]`, logs: full, source: sourceShinzo, indexes: "0x0 0x1 0x2"},
 		{name: "empty block", call: `"eth_getLogs","params":[{}]`, source: sourceShinzo},
-		{name: "logs missing entirely", call: `"eth_getLogs","params":[{}]`, missing: 3, source: sourceNone, code: codeInternal},
-		{name: "last log missing", call: `"eth_getLogs","params":[{}]`, logs: []string{full[1], full[0]}, missing: 1, source: sourceNone, code: codeInternal},
+		{name: "logs missing entirely", call: `"eth_getLogs","params":[{}]`, logs: full, lost: []int{0, 1, 2}, source: sourceNone, code: codeInternal},
+		{name: "last log missing", call: `"eth_getLogs","params":[{}]`, logs: full, lost: []int{2}, source: sourceNone, code: codeInternal},
 		{name: "not signed yet", call: `"eth_getLogs","params":[{}]`, logs: full, unsigned: true, source: sourceNone, code: codeInternal},
-		{name: "gap in logs", call: `"eth_getLogs","params":[{}]`, logs: []string{full[1], full[2]}, source: sourceNone, code: codeInternal},
-		{name: "gap uses fallback", call: `"eth_getLogs","params":[{}]`, logs: []string{full[2]}, fallback: true, source: sourceFallback},
+		{name: "gap in logs", call: `"eth_getLogs","params":[{}]`, logs: full, lost: []int{0}, source: sourceNone, code: codeInternal},
+		{name: "gap never uses fallback", call: `"eth_getLogs","params":[{}]`, logs: full, lost: []int{0}, fallback: true, source: sourceNone, code: codeInternal},
 		{name: "past the newest block", call: `"eth_getLogs","params":[{"fromBlock":"0x64","toBlock":"0x65"}]`, source: sourceNone, code: codeInternal},
 		{name: "older than it holds", call: `"eth_getLogs","params":[{"fromBlock":"0x60"}]`, source: sourceNone, code: codeInternal},
 		{name: "backwards range", call: `"eth_getLogs","params":[{"fromBlock":"0x64","toBlock":"0x1"}]`, source: sourceNone, code: codeParams},
@@ -83,11 +64,17 @@ func TestRPC(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			signed := 2 + len(tt.logs) + tt.missing
-			if tt.unsigned {
-				signed = 0
+			b := signBlock(t, tt.logs)
+			b.Logs = nil
+			for i, l := range tt.logs {
+				if !slices.Contains(tt.lost, i) {
+					b.Logs = append(b.Logs, l)
+				}
 			}
-			s := &server{host: &hostClient{url: fakeHost(t, signed, tt.logs), http: http.DefaultClient}, http: http.DefaultClient, maxBlocks: 50}
+			if tt.unsigned {
+				b.Signatures = nil
+			}
+			s := &server{host: testHost(t, fakeHost(t, b)), http: http.DefaultClient, maxBlocks: 50}
 			if tt.fallback {
 				node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					fmt.Fprint(w, `{"jsonrpc":"2.0","id":7,"result":[]}`)

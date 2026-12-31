@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -21,107 +23,262 @@ type hostClient struct {
 	url    string
 	prefix string
 	http   *http.Client
+	trust  trust
 }
 
 type blockDoc struct {
-	Number    uint64 `json:"number"`
-	Hash      string `json:"hash"`
-	Timestamp string `json:"timestamp"`
+	Number       uint64     `json:"number"`
+	Hash         string     `json:"hash"`
+	Timestamp    string     `json:"timestamp"`
+	ReceiptsRoot string     `json:"receiptsRoot"`
+	Versions     []document `json:"_version"`
+}
+
+type txDoc struct {
+	Hash              string     `json:"hash"`
+	Index             uint64     `json:"transactionIndex"`
+	Type              string     `json:"type"`
+	Status            bool       `json:"status"`
+	CumulativeGasUsed string     `json:"cumulativeGasUsed"`
+	Versions          []document `json:"_version"`
 }
 
 type logDoc struct {
 	Address          string   `json:"address"`
 	Topics           []string `json:"topics"`
 	Data             string   `json:"data"`
-	TransactionHash  string   `json:"transactionHash"`
-	BlockHash        string   `json:"blockHash"`
-	BlockNumber      uint64   `json:"blockNumber"`
 	TransactionIndex uint64   `json:"transactionIndex"`
 	LogIndex         uint64   `json:"logIndex"`
-	Removed          string   `json:"removed"`
+	// TransactionHash comes from the signed transaction, not from the host's log row.
+	TransactionHash string `json:"-"`
 }
 
-const blockFields = `number hash timestamp`
+type cidList struct {
+	CIDs []string `json:"cids"`
+}
 
-// head returns the newest signed block. Newer ones may still be arriving at the host.
-func (h *hostClient) head(ctx context.Context) (uint64, error) {
-	var out struct {
-		Rows []struct {
-			BlockNumber uint64 `json:"blockNumber"`
-		} `json:"rows"`
+const versionFields = `_version { collectionVersionId links { cid fieldName } }`
+
+// signatureArgs only asks for signers we trust, so strangers can't crowd them out.
+func (h *hostClient) signatureArgs(filter string) string {
+	who, _ := json.Marshal(slices.Sorted(maps.Keys(h.trust.signers)))
+	return fmt.Sprintf(`filter: {%s signatureIdentity: {_in: %s}}`, filter, who)
+}
+
+func (h *hostClient) checkTrust() error {
+	if len(h.trust.signers) == 0 {
+		return fmt.Errorf("%w: no trusted signers for this network, add some with -signer", errUnavailable)
 	}
-	if err := h.query(ctx, `{ rows: `+h.prefix+`__BlockSignature(limit: 1, order: {blockNumber: DESC}) { blockNumber } }`, &out); err != nil {
+	return nil
+}
+
+// head returns the newest block with enough signatures. Newer ones may still be arriving at the host.
+// The number itself isn't signed here, so prove the block before giving it to a caller.
+func (h *hostClient) head(ctx context.Context) (uint64, error) {
+	if err := h.checkTrust(); err != nil {
+		return 0, err
+	}
+	var out struct {
+		Rows []signature `json:"rows"`
+	}
+	q := fmt.Sprintf(`{ rows: %s__BlockSignature(%s, limit: %d, order: {blockNumber: DESC}) { blockNumber merkleRoot signatureIdentity signatureValue } }`,
+		h.prefix, h.signatureArgs(""), 10*len(h.trust.signers))
+	if err := h.query(ctx, q, &out); err != nil {
 		return 0, err
 	}
 	if len(out.Rows) == 0 {
-		return 0, fmt.Errorf("%w: it holds no signed blocks", errUnavailable)
+		return 0, h.noTrustedBlocks(ctx)
 	}
-	return out.Rows[0].BlockNumber, nil
+	byBlock := map[uint64][]signature{}
+	for _, s := range out.Rows {
+		byBlock[s.BlockNumber] = append(byBlock[s.BlockNumber], s)
+	}
+	for _, n := range slices.Backward(slices.Sorted(maps.Keys(byBlock))) {
+		if _, err := h.trust.signedRoot(byBlock[n]); err == nil {
+			return n, nil
+		}
+	}
+	return 0, fmt.Errorf("%w: no recent block has %d trusted signers", errUnverified, h.trust.need)
 }
 
-func (h *hostClient) blocks(ctx context.Context, args string) ([]blockDoc, error) {
+// noTrustedBlocks tells a host without this network from one that only has blocks we can't trust.
+func (h *hostClient) noTrustedBlocks(ctx context.Context) error {
 	var out struct {
 		Rows []blockDoc `json:"rows"`
 	}
-	err := h.query(ctx, fmt.Sprintf(`{ rows: %s__Block(%s) { %s } }`, h.prefix, args, blockFields), &out)
-	return out.Rows, err
+	if err := h.query(ctx, `{ rows: `+h.prefix+`__Block(limit: 1) { number } }`, &out); err != nil {
+		return err
+	}
+	if len(out.Rows) == 0 {
+		return fmt.Errorf("%w: it holds no blocks", errUnavailable)
+	}
+	return fmt.Errorf("%w: none of its blocks are from trusted signers", errUnverified)
 }
 
-type docID struct {
-	ID string `json:"_docID"`
+// provenHead is head, plus proof that the signatures belong to a block with that number.
+func (h *hostClient) provenHead(ctx context.Context) (uint64, error) {
+	n, err := h.head(ctx)
+	if err != nil {
+		return 0, err
+	}
+	b, root, err := h.header(ctx, n)
+	if err != nil {
+		return 0, err
+	}
+	var out struct {
+		Lists []cidList `json:"lists"`
+	}
+	if err := h.query(ctx, `{ `+h.cidQuery(n, root)+` }`, &out); err != nil {
+		return 0, err
+	}
+	_, err = checkHeader(b, root, out.Lists)
+	return n, err
 }
 
-type blockContents struct {
-	Logs         []logDoc `json:"logs"`
-	Transactions []docID  `json:"transactions"`
-	AccessLists  []docID  `json:"accessLists"`
-	Signatures   []struct {
-		BlockHash string `json:"blockHash"`
-		CIDCount  int    `json:"cidCount"`
-	} `json:"signatures"`
+// numberOf finds a block by hash. The answer is unproven until the block with that number is.
+func (h *hostClient) numberOf(ctx context.Context, hash string) (uint64, error) {
+	var out struct {
+		Rows []blockDoc `json:"rows"`
+	}
+	if err := h.query(ctx, fmt.Sprintf(`{ rows: %s__Block(filter: {hash: {_eq: %q}}) { number } }`, h.prefix, strings.ToLower(hash)), &out); err != nil {
+		return 0, err
+	}
+	if len(out.Rows) != 1 {
+		return 0, fmt.Errorf("%w: it has %d blocks with that hash", errUnavailable, len(out.Rows))
+	}
+	return out.Rows[0].Number, nil
 }
 
-// logs returns every log in a block, or errUnavailable if the host doesn't hold the whole block.
-// It doesn't filter by address on the host. That took 8 to 18 seconds a block, against under 1 for all logs.
-func (h *hostClient) logs(ctx context.Context, b blockDoc) ([]logDoc, error) {
-	var out blockContents
-	filter := fmt.Sprintf(`(filter: {blockNumber: {_eq: %d}})`, b.Number)
-	q := `{
-		logs: ` + h.prefix + `__Log` + filter + ` { address topics data transactionHash blockHash blockNumber transactionIndex logIndex removed }
-		transactions: ` + h.prefix + `__Transaction` + filter + ` { _docID }
-		accessLists: ` + h.prefix + `__AccessListEntry` + filter + ` { _docID }
-		signatures: ` + h.prefix + `__BlockSignature` + filter + ` { blockHash cidCount } }`
+// header fetches a block and the root its signers agree on. The two aren't tied together until checkHeader.
+func (h *hostClient) header(ctx context.Context, n uint64) (blockDoc, string, error) {
+	if err := h.checkTrust(); err != nil {
+		return blockDoc{}, "", err
+	}
+	var out struct {
+		Blocks     []blockDoc  `json:"blocks"`
+		Signatures []signature `json:"signatures"`
+	}
+	q := fmt.Sprintf(`{
+		blocks: %s__Block(filter: {number: {_eq: %d}}) { number hash timestamp receiptsRoot %s }
+		signatures: %s__BlockSignature(%s) { merkleRoot signatureIdentity signatureValue } }`,
+		h.prefix, n, versionFields, h.prefix, h.signatureArgs(fmt.Sprintf(`blockNumber: {_eq: %d},`, n)))
 	if err := h.query(ctx, q, &out); err != nil {
-		return nil, err
+		return blockDoc{}, "", err
+	}
+	if len(out.Blocks) != 1 {
+		return blockDoc{}, "", fmt.Errorf("%w: block %d is missing or stored twice", errUnavailable, n)
+	}
+	if out.Blocks[0].Number != n {
+		return blockDoc{}, "", fmt.Errorf("%w: asked for block %d, got %d", errUnverified, n, out.Blocks[0].Number)
+	}
+	root, err := h.trust.signedRoot(out.Signatures)
+	if err != nil {
+		return blockDoc{}, "", fmt.Errorf("block %d: %w", n, err)
+	}
+	return out.Blocks[0], root, nil
+}
+
+// cidQuery asks for the list behind one root, so a bad signer's list can't get in the way.
+func (h *hostClient) cidQuery(n uint64, root string) string {
+	return fmt.Sprintf(`lists: %s__BlockSignature(filter: {blockNumber: {_eq: %d}, merkleRoot: {_eq: %q}}, limit: 1) { cids }`, h.prefix, n, root)
+}
+
+func checkHeader(b blockDoc, root string, lists []cidList) (signedCIDs, error) {
+	if len(lists) != 1 {
+		return nil, fmt.Errorf("%w: block %d has no document list", errUnverified, b.Number)
+	}
+	signed, err := newSignedCIDs(root, lists[0].CIDs)
+	if err != nil {
+		return nil, fmt.Errorf("block %d: %w", b.Number, err)
+	}
+	err = signed.check(b.Versions, map[string][]byte{
+		"number":       encodeUint(b.Number),
+		"hash":         encodeText(b.Hash),
+		"timestamp":    encodeText(b.Timestamp),
+		"receiptsRoot": encodeText(b.ReceiptsRoot),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("block %d: %w", b.Number, err)
+	}
+	return signed, nil
+}
+
+// logs returns a block and the logs in it that match, all proven against the signatures.
+// It doesn't filter by address on the host. That took 8 to 18 seconds a block, against under 1 for all
+// logs, and the proof needs every log anyway.
+func (h *hostClient) logs(ctx context.Context, n uint64, match func(logDoc) bool) (blockDoc, []logDoc, error) {
+	b, root, err := h.header(ctx, n)
+	if err != nil {
+		return blockDoc{}, nil, err
+	}
+	var out struct {
+		Lists []cidList `json:"lists"`
+		Logs  []logDoc  `json:"logs"`
+		Txs   []txDoc   `json:"txs"`
+	}
+	filter := fmt.Sprintf(`(filter: {blockNumber: {_eq: %d}})`, n)
+	q := `{ ` + h.cidQuery(n, root) + `
+		logs: ` + h.prefix + `__Log` + filter + ` { address topics data transactionIndex logIndex }
+		txs: ` + h.prefix + `__Transaction` + filter + ` { hash transactionIndex type status cumulativeGasUsed } }`
+	if err := h.query(ctx, q, &out); err != nil {
+		return blockDoc{}, nil, err
+	}
+	signed, err := checkHeader(b, root, out.Lists)
+	if err != nil {
+		return blockDoc{}, nil, err
 	}
 	sort.Slice(out.Logs, func(i, j int) bool { return out.Logs[i].LogIndex < out.Logs[j].LogIndex })
-	if err := checkComplete(b, out); err != nil {
-		return nil, err
+	sort.Slice(out.Txs, func(i, j int) bool { return out.Txs[i].Index < out.Txs[j].Index })
+	if err := checkReceipts(b.ReceiptsRoot, out.Txs, out.Logs); err != nil {
+		return blockDoc{}, nil, fmt.Errorf("block %d: %w", n, err)
 	}
-	return out.Logs, nil
+
+	var matched []logDoc
+	hashes := map[uint64]string{}
+	for _, l := range out.Logs {
+		if match(l) {
+			l.TransactionHash = out.Txs[l.TransactionIndex].Hash
+			hashes[l.TransactionIndex] = l.TransactionHash
+			matched = append(matched, l)
+		}
+	}
+	if err := h.checkHashes(ctx, n, signed, hashes); err != nil {
+		return blockDoc{}, nil, fmt.Errorf("block %d: %w", n, err)
+	}
+	return b, matched, nil
 }
 
-// checkComplete compares what's stored with the document count the generators put in their signatures.
-func checkComplete(b blockDoc, c blockContents) error {
-	signed := 0
-	for _, s := range c.Signatures {
-		if strings.EqualFold(s.BlockHash, b.Hash) {
-			signed = max(signed, s.CIDCount)
+// checkHashes proves which transaction sits at each index. It's only asked for the ones we return,
+// because the host is slow at this.
+func (h *hostClient) checkHashes(ctx context.Context, n uint64, signed signedCIDs, hashes map[uint64]string) error {
+	if len(hashes) == 0 {
+		return nil
+	}
+	want := slices.Sorted(maps.Values(hashes))
+	if err := oneOrMany(want).valid(hashRe); err != nil {
+		return fmt.Errorf("%w: malformed transaction hash", errUnverified)
+	}
+	list, err := json.Marshal(want)
+	if err != nil {
+		return fmt.Errorf("encode hashes: %w", err)
+	}
+	var out struct {
+		Txs []txDoc `json:"txs"`
+	}
+	q := fmt.Sprintf(`{ txs: %s__Transaction(filter: {blockNumber: {_eq: %d}, hash: {_in: %s}}) { hash transactionIndex %s } }`, h.prefix, n, list, versionFields)
+	if err := h.query(ctx, q, &out); err != nil {
+		return err
+	}
+	proven := map[uint64]string{}
+	for _, tx := range out.Txs {
+		if err := signed.check(tx.Versions, map[string][]byte{"hash": encodeText(tx.Hash), "transactionIndex": encodeUint(tx.Index)}); err != nil {
+			return err
 		}
+		proven[tx.Index] = tx.Hash
 	}
-	if signed == 0 {
-		return fmt.Errorf("%w: block %d has no signature yet", errUnavailable, b.Number)
-	}
-	// The extra one is the block document itself.
-	if stored := 1 + len(c.Logs) + len(c.Transactions) + len(c.AccessLists); stored != signed {
-		return fmt.Errorf("%w: it holds %d of the %d documents in block %d", errUnavailable, stored, signed, b.Number)
-	}
-	for i, l := range c.Logs {
-		if l.LogIndex != uint64(i) {
-			return fmt.Errorf("%w: block %d has a missing or repeated log at index %d", errUnavailable, b.Number, i)
-		}
-		if !strings.EqualFold(l.BlockHash, b.Hash) {
-			return fmt.Errorf("%w: block %d has logs from another block hash", errUnavailable, b.Number)
+	for i, hash := range hashes {
+		if proven[i] != hash {
+			return fmt.Errorf("%w: transaction %d has no proof", errUnverified, i)
 		}
 	}
 	return nil

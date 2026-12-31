@@ -23,14 +23,14 @@ func TestCast(t *testing.T) {
 		t.Skip("cast isn't installed, get it from https://getfoundry.sh")
 	}
 	const transferEvent = "Transfer(address indexed,address indexed,uint256)"
-	full := []string{row(0, usdc, transfer), row(1, other, transfer), row(2, usdc, approval)}
+	full := []logDoc{row(0, usdc, transfer), row(1, other, transfer), row(2, usdc, approval)}
 	inBlock := func(extra ...string) []string {
 		return append([]string{"logs", "--json", "--from-block", "100", "--to-block", "100"}, extra...)
 	}
 	tests := []struct {
 		name     string
 		args     []string
-		missing  int
+		missing  bool
 		fallback bool
 		want     string
 		indexes  string
@@ -45,7 +45,7 @@ func TestCast(t *testing.T) {
 		{name: "event signature", args: inBlock(transferEvent), indexes: "0x0 0x1"},
 		{name: "address and event", args: inBlock("--address", usdc, transferEvent), indexes: "0x0"},
 		{name: "raw rpc", args: []string{"rpc", "eth_getLogs", `{"fromBlock":"0x64","toBlock":"0x64"}`}, indexes: "0x0 0x1 0x2"},
-		{name: "incomplete block", args: inBlock(), missing: 1, wantErr: "documents in block 100"},
+		{name: "incomplete block", args: inBlock(), missing: true, wantErr: "failed verification"},
 		{name: "no range means all history", args: []string{"logs", "--json", "--address", usdc}, wantErr: "range is over 50 blocks"},
 		{name: "unsupported", args: []string{"balance", usdc}, wantErr: "method not supported: eth_getBalance"},
 		{name: "unsupported uses fallback", args: []string{"balance", usdc}, fallback: true, want: "42"},
@@ -53,7 +53,11 @@ func TestCast(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			s := &server{host: &hostClient{url: fakeHost(t, 2+len(full)+tt.missing, full), prefix: "Ethereum__Mainnet", http: http.DefaultClient}, chainID: 1, http: http.DefaultClient, maxBlocks: 50}
+			b := signBlock(t, full)
+			if tt.missing {
+				b.Logs = b.Logs[:2]
+			}
+			s := &server{host: testHost(t, fakeHost(t, b)), chainID: 1, http: http.DefaultClient, maxBlocks: 50}
 			if tt.fallback {
 				s.fallbacks = []string{fakeNode(t)}
 			}

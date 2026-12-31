@@ -32,6 +32,12 @@ func run() error {
 		fallbacks = append(fallbacks, s)
 		return checkURL(s)
 	})
+	var signers []string
+	flag.Func("signer", "public `KEY` of a generator to trust, repeat it to add more (default: the known ones for Ethereum mainnet)", func(s string) error {
+		signers = append(signers, s)
+		return nil
+	})
+	minSigners := flag.Int("min-signers", 0, "how many trusted signers must agree on a block (default: more than two thirds)")
 	oneAtATime := flag.Bool("one-at-a-time", false, "use the first fallback that answers, instead of asking all of them and comparing")
 	maxBlocks := flag.Uint64("max-blocks", 50, "most blocks one eth_getLogs call may cover")
 	flag.Parse()
@@ -44,13 +50,20 @@ func run() error {
 		return fmt.Errorf("-host: %w", err)
 	}
 
+	if len(signers) == 0 {
+		signers = defaultSigners[chain.prefix]
+	}
+	trusted, err := newTrust(signers, *minSigners)
+	if err != nil {
+		return fmt.Errorf("-signer or -min-signers: %w", err)
+	}
 	if *maxBlocks == 0 {
 		return errors.New("-max-blocks must be above 0")
 	}
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	handler := &server{
-		host:       &hostClient{url: *host, prefix: chain.prefix, http: client},
+		host:       &hostClient{url: *host, prefix: chain.prefix, http: client, trust: trusted},
 		chainID:    chain.chainID,
 		fallbacks:  fallbacks,
 		oneAtATime: *oneAtATime,
@@ -75,7 +88,7 @@ func run() error {
 	}
 	failed := make(chan error, 1)
 	go func() { failed <- srv.ListenAndServe() }()
-	slog.Info("listening", "network", chain.prefix, "chain_id", chain.chainID, "addr", *listen, "host", *host, "fallbacks", len(fallbacks), "one_at_a_time", *oneAtATime)
+	slog.Info("listening", "network", chain.prefix, "chain_id", chain.chainID, "addr", *listen, "host", *host, "signers", len(trusted.signers), "min_signers", trusted.need, "fallbacks", len(fallbacks), "one_at_a_time", *oneAtATime)
 
 	select {
 	case err := <-failed:

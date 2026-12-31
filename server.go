@@ -122,6 +122,11 @@ func (s *server) answer(ctx context.Context, req rpcRequest) (rpcResponse, strin
 	if errors.Is(err, errBadParams) {
 		return failure(req.ID, codeParams, err.Error()), sourceNone
 	}
+	// Falling back here would hide that a host is serving bad data.
+	if errors.Is(err, errUnverified) {
+		slog.Error("verification failed", "method", req.Method, "err", err)
+		return failure(req.ID, codeInternal, err.Error()), sourceNone
+	}
 	if len(s.fallbacks) > 0 {
 		resp, ferr := s.askFallback(ctx, req)
 		if ferr != nil {
@@ -140,7 +145,7 @@ func (s *server) fromShinzo(ctx context.Context, req rpcRequest) (any, error) {
 	case "eth_chainId":
 		return hexUint(s.chainID), nil
 	case "eth_blockNumber":
-		head, err := s.host.head(ctx)
+		head, err := s.host.provenHead(ctx)
 		return hexUint(head), err
 	case "eth_getLogs":
 		if len(req.Params) != 1 {

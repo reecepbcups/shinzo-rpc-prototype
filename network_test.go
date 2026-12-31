@@ -52,7 +52,7 @@ func TestFindNetwork(t *testing.T) {
 // TestNetworkCollections checks that no query touches another network's collections.
 func TestNetworkCollections(t *testing.T) {
 	t.Parallel()
-	host := fakeHost(t, 3, []string{row(0, usdc, transfer)})
+	host := fakeHost(t, signBlock(t, []logDoc{row(0, usdc, transfer)}))
 	collection := regexp.MustCompile(`\w+__\w+`)
 	seen := make(chan string, 20)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -69,7 +69,9 @@ func TestNetworkCollections(t *testing.T) {
 	}))
 	t.Cleanup(proxy.Close)
 
-	s := &server{host: &hostClient{url: proxy.URL, prefix: "Base__Mainnet", http: http.DefaultClient}, chainID: 8453, maxBlocks: 50}
+	h := testHost(t, proxy.URL)
+	h.prefix = "Base__Mainnet"
+	s := &server{host: h, chainID: 8453, maxBlocks: 50}
 	for call, want := range map[string]string{
 		`"eth_chainId","params":[]`:   `"result":"0x2105"`,
 		`"eth_getLogs","params":[{}]`: `"logIndex":"0x0"`,
@@ -85,7 +87,7 @@ func TestNetworkCollections(t *testing.T) {
 	for name := range seen {
 		got[name] = true
 	}
-	for _, table := range []string{"Block", "BlockSignature", "Log", "Transaction", "AccessListEntry"} {
+	for _, table := range []string{"Block", "BlockSignature", "Log", "Transaction"} {
 		if !got["Base__Mainnet__"+table] {
 			t.Errorf("never asked for %s", table)
 		}

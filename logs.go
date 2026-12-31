@@ -112,25 +112,25 @@ type rpcLog struct {
 	BlockHash        string   `json:"blockHash"`
 	BlockTimestamp   string   `json:"blockTimestamp"`
 	LogIndex         string   `json:"logIndex"`
-	Removed          bool     `json:"removed"`
+	// Removed is always false, a log from a signed block hasn't been undone.
+	Removed bool `json:"removed"`
 }
 
-func toRPCLog(l logDoc, timestamp uint64) rpcLog {
-	topics := l.Topics
-	if topics == nil {
-		topics = []string{}
+func toRPCLog(b blockDoc, l logDoc, timestamp uint64) rpcLog {
+	topics := make([]string, len(l.Topics))
+	for i, t := range l.Topics {
+		topics[i] = strings.ToLower(t)
 	}
 	return rpcLog{
 		Address:          strings.ToLower(l.Address),
 		Topics:           topics,
-		Data:             "0x" + strings.TrimPrefix(l.Data, "0x"),
-		BlockNumber:      hexUint(l.BlockNumber),
+		Data:             "0x" + strings.ToLower(strings.TrimPrefix(l.Data, "0x")),
+		BlockNumber:      hexUint(b.Number),
 		TransactionHash:  l.TransactionHash,
 		TransactionIndex: hexUint(l.TransactionIndex),
-		BlockHash:        l.BlockHash,
+		BlockHash:        b.Hash,
 		BlockTimestamp:   hexUint(timestamp),
 		LogIndex:         hexUint(l.LogIndex),
-		Removed:          l.Removed == "true",
 	}
 }
 
@@ -150,14 +150,14 @@ func (s *server) getLogs(ctx context.Context, f logFilter) ([]rpcLog, error) {
 	perBlock := make([][]rpcLog, len(blocks))
 	slots := make(chan struct{}, blocksAtOnce)
 	var wg sync.WaitGroup
-	for i, b := range blocks {
+	for i, n := range blocks {
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			if ctx.Err() != nil {
 				return
 			}
-			logs, err := s.matchingLogs(ctx, b, f)
+			logs, err := s.matchingLogs(ctx, n, f)
 			if err != nil {
 				cancel(err)
 				return
@@ -177,35 +177,30 @@ func (s *server) getLogs(ctx context.Context, f logFilter) ([]rpcLog, error) {
 	return all, nil
 }
 
-func (s *server) matchingLogs(ctx context.Context, b blockDoc, f logFilter) ([]rpcLog, error) {
-	timestamp, err := strconv.ParseUint(b.Timestamp, 0, 64)
-	if err != nil {
-		return nil, fmt.Errorf("%w: block %d has a bad timestamp: %w", errUnavailable, b.Number, err)
-	}
-	logs, err := s.host.logs(ctx, b)
+func (s *server) matchingLogs(ctx context.Context, n uint64, f logFilter) ([]rpcLog, error) {
+	b, logs, err := s.host.logs(ctx, n, f.matches)
 	if err != nil {
 		return nil, err
 	}
+	if f.BlockHash != "" && !strings.EqualFold(f.BlockHash, b.Hash) {
+		return nil, fmt.Errorf("%w: block %d has another hash", errUnverified, n)
+	}
+	timestamp, err := strconv.ParseUint(b.Timestamp, 0, 64)
+	if err != nil {
+		return nil, fmt.Errorf("%w: block %d has a bad timestamp: %w", errUnverified, n, err)
+	}
 	var out []rpcLog
 	for _, l := range logs {
-		if f.matches(l) {
-			out = append(out, toRPCLog(l, timestamp))
-		}
+		out = append(out, toRPCLog(b, l, timestamp))
 	}
 	return out, nil
 }
 
-// blocksFor returns the blocks a filter covers. A missing block is an error, never a silently short answer.
-func (s *server) blocksFor(ctx context.Context, f logFilter) ([]blockDoc, error) {
+// blocksFor returns the numbers of the blocks a filter covers.
+func (s *server) blocksFor(ctx context.Context, f logFilter) ([]uint64, error) {
 	if f.BlockHash != "" {
-		blocks, err := s.host.blocks(ctx, fmt.Sprintf(`filter: {hash: {_eq: %q}}`, strings.ToLower(f.BlockHash)))
-		if err != nil {
-			return nil, err
-		}
-		if len(blocks) != 1 {
-			return nil, fmt.Errorf("%w: it has %d blocks with that hash", errUnavailable, len(blocks))
-		}
-		return blocks, nil
+		n, err := s.host.numberOf(ctx, f.BlockHash)
+		return []uint64{n}, err
 	}
 
 	head, err := s.host.head(ctx)
@@ -224,23 +219,14 @@ func (s *server) blocksFor(ctx context.Context, f logFilter) ([]blockDoc, error)
 		return nil, fmt.Errorf("%w: fromBlock is after toBlock", errBadParams)
 	}
 	if to > head {
-		return nil, fmt.Errorf("%w: its newest block is %d", errUnavailable, head)
+		return nil, fmt.Errorf("%w: its newest block with enough signatures is %d", errUnavailable, head)
 	}
 	if to-from >= s.maxBlocks {
 		return nil, fmt.Errorf("%w: range is over %d blocks", errUnavailable, s.maxBlocks)
 	}
-
-	blocks, err := s.host.blocks(ctx, fmt.Sprintf(`filter: {number: {_geq: %d, _leq: %d}}, order: {number: ASC}`, from, to))
-	if err != nil {
-		return nil, err
-	}
-	for i := range to - from + 1 {
-		if i >= uint64(len(blocks)) || blocks[i].Number != from+i {
-			return nil, fmt.Errorf("%w: block %d is missing or stored twice", errUnavailable, from+i)
-		}
-	}
-	if uint64(len(blocks)) != to-from+1 {
-		return nil, fmt.Errorf("%w: block %d is stored twice", errUnavailable, to)
+	var blocks []uint64
+	for n := from; n <= to; n++ {
+		blocks = append(blocks, n)
 	}
 	return blocks, nil
 }
