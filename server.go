@@ -37,6 +37,7 @@ var errMethod = errors.New("method not supported")
 
 type server struct {
 	host       *hostClient
+	chainID    uint64
 	fallbacks  []string
 	oneAtATime bool
 	http       *http.Client
@@ -137,7 +138,7 @@ func (s *server) answer(ctx context.Context, req rpcRequest) (rpcResponse, strin
 func (s *server) fromShinzo(ctx context.Context, req rpcRequest) (any, error) {
 	switch req.Method {
 	case "eth_chainId":
-		return "0x1", nil
+		return hexUint(s.chainID), nil
 	case "eth_blockNumber":
 		head, err := s.host.head(ctx)
 		return hexUint(head), err
@@ -236,6 +237,24 @@ func normalized(raw json.RawMessage) ([]byte, error) {
 		return nil, fmt.Errorf("decode result: %w", err)
 	}
 	return json.Marshal(v)
+}
+
+// checkFallbacks refuses nodes on another chain, since their answers would look fine but be wrong.
+// A node that's down only gets a warning.
+func (s *server) checkFallbacks(ctx context.Context) error {
+	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}`)
+	for i, url := range s.fallbacks {
+		resp, err := s.askNode(ctx, postInput{url: url, body: body})
+		var got string
+		if err != nil || resp.Error != nil || json.Unmarshal(resp.Result, &got) != nil {
+			slog.Warn("can't check which chain a fallback is on", "fallback", i+1)
+			continue
+		}
+		if want := hexUint(s.chainID); !strings.EqualFold(got, want) {
+			return fmt.Errorf("fallback %d is on chain %s, want %s", i+1, got, want)
+		}
+	}
+	return nil
 }
 
 func (s *server) askNode(ctx context.Context, in postInput) (rpcResponse, error) {

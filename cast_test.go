@@ -53,7 +53,7 @@ func TestCast(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			s := &server{host: &hostClient{url: fakeHost(t, 2+len(full)+tt.missing, full), http: http.DefaultClient}, http: http.DefaultClient, maxBlocks: 50}
+			s := &server{host: &hostClient{url: fakeHost(t, 2+len(full)+tt.missing, full), prefix: "Ethereum__Mainnet", http: http.DefaultClient}, chainID: 1, http: http.DefaultClient, maxBlocks: 50}
 			if tt.fallback {
 				s.fallbacks = []string{fakeNode(t)}
 			}

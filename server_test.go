@@ -38,9 +38,9 @@ func fakeHost(t *testing.T, signed int, logs []string) string {
 			fmt.Fprintf(w, `{"data":{"logs":[%s],"transactions":[{"_docID":"a"}],"accessLists":[],"signatures":[{"blockHash":%q,"cidCount":%d}]}}`,
 				strings.Join(logs, ","), blockHash, signed)
 		case strings.Contains(q, "BlockSignature"):
-			fmt.Fprint(w, `{"data":{"Ethereum__Mainnet__BlockSignature":[{"blockNumber":100}]}}`)
+			fmt.Fprint(w, `{"data":{"rows":[{"blockNumber":100}]}}`)
 		default:
-			fmt.Fprintf(w, `{"data":{"Ethereum__Mainnet__Block":[{"number":100,"hash":%q,"timestamp":"1700000000"}]}}`, blockHash)
+			fmt.Fprintf(w, `{"data":{"rows":[{"number":100,"hash":%q,"timestamp":"1700000000"}]}}`, blockHash)
 		}
 	}))
 	t.Cleanup(srv.Close)

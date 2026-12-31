@@ -18,8 +18,9 @@ const maxHostResponse = 64 << 20
 var errUnavailable = errors.New("shinzo host can't serve this")
 
 type hostClient struct {
-	url  string
-	http *http.Client
+	url    string
+	prefix string
+	http   *http.Client
 }
 
 type blockDoc struct {
@@ -47,9 +48,9 @@ func (h *hostClient) head(ctx context.Context) (uint64, error) {
 	var out struct {
 		Rows []struct {
 			BlockNumber uint64 `json:"blockNumber"`
-		} `json:"Ethereum__Mainnet__BlockSignature"`
+		} `json:"rows"`
 	}
-	if err := h.query(ctx, `{ Ethereum__Mainnet__BlockSignature(limit: 1, order: {blockNumber: DESC}) { blockNumber } }`, &out); err != nil {
+	if err := h.query(ctx, `{ rows: `+h.prefix+`__BlockSignature(limit: 1, order: {blockNumber: DESC}) { blockNumber } }`, &out); err != nil {
 		return 0, err
 	}
 	if len(out.Rows) == 0 {
@@ -60,9 +61,9 @@ func (h *hostClient) head(ctx context.Context) (uint64, error) {
 
 func (h *hostClient) blocks(ctx context.Context, args string) ([]blockDoc, error) {
 	var out struct {
-		Rows []blockDoc `json:"Ethereum__Mainnet__Block"`
+		Rows []blockDoc `json:"rows"`
 	}
-	err := h.query(ctx, fmt.Sprintf(`{ Ethereum__Mainnet__Block(%s) { %s } }`, args, blockFields), &out)
+	err := h.query(ctx, fmt.Sprintf(`{ rows: %s__Block(%s) { %s } }`, h.prefix, args, blockFields), &out)
 	return out.Rows, err
 }
 
@@ -86,10 +87,10 @@ func (h *hostClient) logs(ctx context.Context, b blockDoc) ([]logDoc, error) {
 	var out blockContents
 	filter := fmt.Sprintf(`(filter: {blockNumber: {_eq: %d}})`, b.Number)
 	q := `{
-		logs: Ethereum__Mainnet__Log` + filter + ` { address topics data transactionHash blockHash blockNumber transactionIndex logIndex removed }
-		transactions: Ethereum__Mainnet__Transaction` + filter + ` { _docID }
-		accessLists: Ethereum__Mainnet__AccessListEntry` + filter + ` { _docID }
-		signatures: Ethereum__Mainnet__BlockSignature` + filter + ` { blockHash cidCount } }`
+		logs: ` + h.prefix + `__Log` + filter + ` { address topics data transactionHash blockHash blockNumber transactionIndex logIndex removed }
+		transactions: ` + h.prefix + `__Transaction` + filter + ` { _docID }
+		accessLists: ` + h.prefix + `__AccessListEntry` + filter + ` { _docID }
+		signatures: ` + h.prefix + `__BlockSignature` + filter + ` { blockHash cidCount } }`
 	if err := h.query(ctx, q, &out); err != nil {
 		return nil, err
 	}
