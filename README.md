@@ -114,7 +114,7 @@ Start it, then:
 python3 compare.py http://127.0.0.1:8599 https://ethereum-rpc.publicnode.com
 
 # Keep checking every log in each new block, Ctrl+C to stop
-python3 compare.py http://127.0.0.1:8599 https://ethereum-rpc.publicnode.com --poll
+# python3 compare.py http://127.0.0.1:8599 https://ethereum-rpc.publicnode.com --poll
 ```
 
 On another network, use a node for that one.
