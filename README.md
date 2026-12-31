@@ -25,15 +25,21 @@ go run . -network ethereum-testnet -fallback https://sepolia.drpc.org
 ```
 
 ```bash
+# 2026/12/31 15:36:48 INFO call method=eth_blockNumber source=shinzo ok=true took=439.095375ms
+# 2026/12/31 15:36:48 INFO call method=eth_blockNumber source=shinzo ok=true took=79.249791ms
 curl -X POST http://127.0.0.1:8599 -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}'
 cast block-number -r http://127.0.0.1:8599
 
 # fallback
+# 2026/12/31 15:36:50 INFO call method=eth_getBlockByNumber source=fallback ok=true took=73.680042ms
 cast block -r http://127.0.0.1:8599
 
-# 2026/12/31 15:36:48 INFO call method=eth_blockNumber source=shinzo ok=true took=439.095375ms
-# 2026/12/31 15:36:48 INFO call method=eth_blockNumber source=shinzo ok=true took=79.249791ms
-# 2026/12/31 15:36:50 INFO call method=eth_getBlockByNumber source=fallback ok=true took=73.680042ms
+# Shinzo query of Logs
+# 2026/12/31 15:43:37 INFO call method=eth_getLogs source=shinzo ok=true took=1.332877291s
+cast logs --rpc-url http://127.0.0.1:8599 --from-block latest --to-block latest 'Transfer(address indexed,address indexed,uint256)'
+
+
+
 ```
 
 ## Pick a network
@@ -87,11 +93,6 @@ The fallback gets the whole call, not just the part Shinzo is missing. So if 1 b
 Anything else is an error, or goes to the fallback. The `X-Shinzo-Source` header tells you who answered, like `shinzo` or `fallback`.
 
 ## Use it with cast
-
-```bash
-cast block-number --rpc-url http://127.0.0.1:8599
-cast logs --rpc-url http://127.0.0.1:8599 --from-block latest --to-block latest 'Transfer(address indexed,address indexed,uint256)'
-```
 
 Always give `cast logs` a block range. Without one it asks for all of history, and you'll get an error. Use block numbers or `latest`, since a block hash makes cast look the block up first and that needs the fallback.
 
