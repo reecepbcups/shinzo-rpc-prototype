@@ -53,7 +53,7 @@ It's Ethereum mainnet unless you pass `-network`:
 
 Any other EVM chain works too, like the Celo example above.
 
-To get data from Shinzo you need a host that has that network. The default one only has Ethereum mainnet, and I couldn't find a public host for anything else yet, so the others are only tested against a fake host. If the host doesn't have it you'll see a warning at startup.
+To get data from Shinzo you need a host that has that network. The default one only has Ethereum mainnet, and I couldn't find a public host for anything else yet, so the others are only tested against a fake host. You also need `-signer` for those, see below. If the host doesn't have it you'll see a warning at startup.
 
 If your host named its collections differently, like `Arbitrum__One`, use that prefix with `-chain-id`.
 
@@ -99,12 +99,34 @@ Stuff like `cast block`, `cast call` and `cast balance` needs the fallback too.
 
 `go test ./...` runs the real cast against a fake host. It skips those tests if you don't have cast installed.
 
+## How it checks the data
+
+The host isn't trusted. For every block it checks that:
+
+1. More than two thirds of the generators you trust signed the same block.
+2. The hash, number, time and `receiptsRoot` are the signed ones.
+3. The logs rebuild that `receiptsRoot`, so nothing is changed, missing or out of order.
+4. The transaction hashes are the signed ones.
+
+If any of that fails you get an error. It never goes to the fallback, since that would hide a bad host. The fallback is only for stuff the host doesn't have, like old blocks.
+
+`latest` means the newest block with enough signatures, so it can be a block or so behind.
+
+You can pick who to trust:
+
+```bash
+go run . -signer 0248... -signer 033c... -signer 0393... -min-signers 2
+```
+
+The defaults are the 4 keys I saw signing Ethereum mainnet. Only 1 of them matched a generator on Shinzo Hub, so check them with the Shinzo team before you rely on this. Other networks have no defaults, so nothing comes from Shinzo until you add `-signer`.
+
+It's only tested on Ethereum mainnet. Chains with their own kinds of receipts, like Base and Optimism, will probably fail the `receiptsRoot` check and give you an error.
+
 ## Good to know
 
-- It asks one host and trusts it. There's no 3 host comparison and it doesn't check signatures.
+- It asks one host. That host can't fake data, but it can be slow, behind or down.
 - Hosts only keep recent blocks, the one I tested had about 1,000. Older ranges are an error, not an empty list.
-- Every block's signature says how many documents it covers. If the host doesn't hold them all yet, you get an error, never a short list. That happens now and then on the newest block, so just retry.
-- It fetches whole blocks and filters here, because filtering by address on the host was way slower.
+- It fetches every log in a block and filters here. Filtering by address on the host was way slower, and the proof needs them all anyway.
 
 ## Check it against a real node
 
