@@ -14,13 +14,20 @@ go run .
 curl -X POST http://127.0.0.1:8599 -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}'
 ```
 
-Want everything else to work too? Give it a normal node to fall back on:
+Want everything else to work too? Give it some normal nodes to fall back on:
 
 ```bash
-go run . -fallback https://ethereum-rpc.publicnode.com
+go run . \
+  -fallback https://ethereum-rpc.publicnode.com \
+  -fallback https://eth.drpc.org \
+  -fallback https://cloudflare-eth.com
 ```
 
-You can repeat `-fallback` to add more nodes. They're tried in order, and the next one only gets asked if the one before it is down, returns an HTTP error or sends back junk. A normal RPC error, like a reverted call, goes straight back to you.
+It asks all of them at the same time and compares the answers. If any 2 disagree you get an error, not a guess. Nodes that are down get skipped, but at least 2 have to answer. With just one `-fallback` there's nothing to compare, so you get whatever it says.
+
+Calls on `latest` can disagree for a moment when a new block lands and one node is behind. Retry, or use a block number.
+
+Don't need the check? Add `-one-at-a-time`. It goes in order and uses the first node that answers, so it's fewer calls. Sending a transaction always works this way.
 
 The fallback gets the whole call, not just the part Shinzo is missing. So if 1 block out of 10 isn't there, the node answers for all 10.
 
